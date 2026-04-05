@@ -9,6 +9,8 @@ use crate::config_loader::ConfigRequirementsToml;
 use crate::config_loader::LoaderOverrides;
 use crate::config_loader::RequirementSource;
 use crate::config_loader::Sourced;
+use crate::tool_permissions::ShellPermissionRule;
+use crate::tool_permissions::ToolPermissionRules;
 use codex_app_server_protocol::ConfigLayerSource;
 use codex_config::RequirementsExecPolicy;
 use codex_protocol::permissions::FileSystemAccessMode;
@@ -913,6 +915,7 @@ async fn mixed_rule_and_sandbox_prompt_prioritizes_rule_for_rejection_decision()
             }),
             sandbox_policy: &SandboxPolicy::new_read_only_policy(),
             file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+            shell_permission_rules: &ToolPermissionRules::default(),
             sandbox_permissions: SandboxPermissions::RequireEscalated,
             prefix_rule: None,
         })
@@ -950,6 +953,7 @@ async fn mixed_rule_and_sandbox_prompt_rejects_when_granular_rules_are_disabled(
             }),
             sandbox_policy: &SandboxPolicy::new_read_only_policy(),
             file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+            shell_permission_rules: &ToolPermissionRules::default(),
             sandbox_permissions: SandboxPermissions::RequireEscalated,
             prefix_rule: None,
         })
@@ -974,6 +978,7 @@ async fn exec_approval_requirement_falls_back_to_heuristics() {
             approval_policy: AskForApproval::UnlessTrusted,
             sandbox_policy: &SandboxPolicy::new_read_only_policy(),
             file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+            shell_permission_rules: &ToolPermissionRules::default(),
             sandbox_permissions: SandboxPermissions::UseDefault,
             prefix_rule: None,
         })
@@ -999,6 +1004,7 @@ async fn empty_bash_lc_script_falls_back_to_original_command() {
             approval_policy: AskForApproval::UnlessTrusted,
             sandbox_policy: &SandboxPolicy::new_read_only_policy(),
             file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+            shell_permission_rules: &ToolPermissionRules::default(),
             sandbox_permissions: SandboxPermissions::UseDefault,
             prefix_rule: None,
         })
@@ -1028,6 +1034,7 @@ async fn whitespace_bash_lc_script_falls_back_to_original_command() {
             approval_policy: AskForApproval::UnlessTrusted,
             sandbox_policy: &SandboxPolicy::new_read_only_policy(),
             file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+            shell_permission_rules: &ToolPermissionRules::default(),
             sandbox_permissions: SandboxPermissions::UseDefault,
             prefix_rule: None,
         })
@@ -1057,6 +1064,7 @@ async fn request_rule_uses_prefix_rule() {
             approval_policy: AskForApproval::OnRequest,
             sandbox_policy: &SandboxPolicy::new_read_only_policy(),
             file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+            shell_permission_rules: &ToolPermissionRules::default(),
             sandbox_permissions: SandboxPermissions::RequireEscalated,
             prefix_rule: Some(vec!["cargo".to_string(), "install".to_string()]),
         })
@@ -1089,6 +1097,7 @@ async fn request_rule_falls_back_when_prefix_rule_does_not_approve_all_commands(
             approval_policy: AskForApproval::OnRequest,
             sandbox_policy: &SandboxPolicy::DangerFullAccess,
             file_system_sandbox_policy: &unrestricted_file_system_sandbox_policy(),
+            shell_permission_rules: &ToolPermissionRules::default(),
             sandbox_permissions: SandboxPermissions::RequireEscalated,
             prefix_rule: Some(vec!["cargo".to_string(), "install".to_string()]),
         })
@@ -1103,6 +1112,74 @@ async fn request_rule_falls_back_when_prefix_rule_does_not_approve_all_commands(
                 "-rf".to_string(),
                 "/tmp/codex".to_string(),
             ])),
+        }
+    );
+}
+
+#[tokio::test]
+async fn shell_permission_rules_apply_exact_and_prefix_matches() {
+    let manager = ExecPolicyManager::default();
+    let rules = ToolPermissionRules::new(vec![
+        ShellPermissionRule::exact(Decision::Prompt, vec_str(&["git", "status"])),
+        ShellPermissionRule::prefix(Decision::Allow, vec_str(&["npm"])),
+    ]);
+
+    let exact_match = manager
+        .create_exec_approval_requirement_for_command(ExecApprovalRequest {
+            command: &vec_str(&["git", "status"]),
+            approval_policy: AskForApproval::OnRequest,
+            sandbox_policy: &SandboxPolicy::DangerFullAccess,
+            file_system_sandbox_policy: &unrestricted_file_system_sandbox_policy(),
+            shell_permission_rules: &rules,
+            sandbox_permissions: SandboxPermissions::UseDefault,
+            prefix_rule: None,
+        })
+        .await;
+    assert_eq!(
+        exact_match,
+        ExecApprovalRequirement::NeedsApproval {
+            reason: Some("`git status` requires approval by policy".to_string()),
+            proposed_execpolicy_amendment: None,
+        }
+    );
+
+    let exact_miss = manager
+        .create_exec_approval_requirement_for_command(ExecApprovalRequest {
+            command: &vec_str(&["git", "status", "--short"]),
+            approval_policy: AskForApproval::OnRequest,
+            sandbox_policy: &SandboxPolicy::DangerFullAccess,
+            file_system_sandbox_policy: &unrestricted_file_system_sandbox_policy(),
+            shell_permission_rules: &rules,
+            sandbox_permissions: SandboxPermissions::UseDefault,
+            prefix_rule: None,
+        })
+        .await;
+    assert_eq!(
+        exact_miss,
+        ExecApprovalRequirement::Skip {
+            bypass_sandbox: false,
+            proposed_execpolicy_amendment: Some(ExecPolicyAmendment::new(vec_str(&[
+                "git", "status", "--short",
+            ]))),
+        }
+    );
+
+    let prefix_match = manager
+        .create_exec_approval_requirement_for_command(ExecApprovalRequest {
+            command: &vec_str(&["npm", "install"]),
+            approval_policy: AskForApproval::OnRequest,
+            sandbox_policy: &SandboxPolicy::DangerFullAccess,
+            file_system_sandbox_policy: &unrestricted_file_system_sandbox_policy(),
+            shell_permission_rules: &rules,
+            sandbox_permissions: SandboxPermissions::UseDefault,
+            prefix_rule: None,
+        })
+        .await;
+    assert_eq!(
+        prefix_match,
+        ExecApprovalRequirement::Skip {
+            bypass_sandbox: true,
+            proposed_execpolicy_amendment: None,
         }
     );
 }
@@ -1128,6 +1205,7 @@ async fn heuristics_apply_when_other_commands_match_policy() {
                 approval_policy: AskForApproval::UnlessTrusted,
                 sandbox_policy: &SandboxPolicy::DangerFullAccess,
                 file_system_sandbox_policy: &unrestricted_file_system_sandbox_policy(),
+                shell_permission_rules: &ToolPermissionRules::default(),
                 sandbox_permissions: SandboxPermissions::UseDefault,
                 prefix_rule: None,
             })
@@ -1551,6 +1629,7 @@ async fn verify_approval_requirement_for_unsafe_powershell_command() {
                 approval_policy: AskForApproval::OnRequest,
                 sandbox_policy: &SandboxPolicy::new_read_only_policy(),
                 file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+                shell_permission_rules: &ToolPermissionRules::default(),
                 sandbox_permissions: permissions,
                 prefix_rule: None,
             })
@@ -1575,6 +1654,7 @@ async fn verify_approval_requirement_for_unsafe_powershell_command() {
                 approval_policy: AskForApproval::OnRequest,
                 sandbox_policy: &SandboxPolicy::new_read_only_policy(),
                 file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+                shell_permission_rules: &ToolPermissionRules::default(),
                 sandbox_permissions: permissions,
                 prefix_rule: None,
             })
@@ -1595,6 +1675,7 @@ async fn verify_approval_requirement_for_unsafe_powershell_command() {
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: &SandboxPolicy::new_read_only_policy(),
                 file_system_sandbox_policy: &read_only_file_system_sandbox_policy(),
+                shell_permission_rules: &ToolPermissionRules::default(),
                 sandbox_permissions: permissions,
                 prefix_rule: None,
             })
@@ -1693,6 +1774,7 @@ async fn assert_exec_approval_requirement_for_command(
             approval_policy,
             sandbox_policy: &sandbox_policy,
             file_system_sandbox_policy: &file_system_sandbox_policy,
+            shell_permission_rules: &ToolPermissionRules::default(),
             sandbox_permissions,
             prefix_rule,
         })

@@ -18,6 +18,7 @@ mod tool_suggest;
 pub(crate) mod unified_exec;
 mod view_image;
 
+use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_sandboxing::policy_transforms::intersect_permission_profiles;
 use codex_sandboxing::policy_transforms::merge_permission_profiles;
 use codex_sandboxing::policy_transforms::normalize_additional_permissions;
@@ -47,6 +48,7 @@ pub use request_user_input::RequestUserInputHandler;
 pub use shell::ShellCommandHandler;
 pub use shell::ShellHandler;
 pub use test_sync::TestSyncHandler;
+use tokio::fs;
 pub use tool_search::ToolSearchHandler;
 pub use tool_suggest::ToolSuggestHandler;
 pub use unified_exec::UnifiedExecHandler;
@@ -86,6 +88,23 @@ fn resolve_workdir_base_path(
             || default_cwd.to_path_buf(),
             |workdir| crate::util::resolve_path(default_cwd, &workdir),
         ))
+}
+
+pub(super) async fn can_read_tool_path(
+    file_system_sandbox_policy: &FileSystemSandboxPolicy,
+    cwd: &Path,
+    path: &Path,
+) -> bool {
+    if !file_system_sandbox_policy.can_read_path_with_cwd(path, cwd) {
+        return false;
+    }
+
+    match fs::canonicalize(path).await {
+        Ok(canonical_path) => {
+            file_system_sandbox_policy.can_read_path_with_cwd(&canonical_path, cwd)
+        }
+        Err(_) => true,
+    }
 }
 
 /// Validates feature/policy constraints for `with_additional_permissions` and

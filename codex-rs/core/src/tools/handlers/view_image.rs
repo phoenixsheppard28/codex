@@ -14,6 +14,7 @@ use crate::original_image_detail::can_request_original_image_detail;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
+use crate::tools::handlers::can_read_tool_path;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::registry::ToolHandler;
 use crate::tools::registry::ToolKind;
@@ -91,6 +92,19 @@ impl ToolHandler for ViewImageHandler {
             AbsolutePathBuf::try_from(turn.resolve_path(Some(args.path))).map_err(|error| {
                 FunctionCallError::RespondToModel(format!("unable to resolve image path: {error}"))
             })?;
+
+        if !can_read_tool_path(
+            &turn.file_system_sandbox_policy,
+            turn.cwd.as_path(),
+            &abs_path,
+        )
+        .await
+        {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "image path `{}` is not readable by current filesystem policy",
+                abs_path.display()
+            )));
+        }
 
         let metadata = turn
             .environment

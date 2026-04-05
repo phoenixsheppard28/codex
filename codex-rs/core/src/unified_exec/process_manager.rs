@@ -667,6 +667,7 @@ impl UnifiedExecProcessManager {
                 approval_policy: context.turn.approval_policy.value(),
                 sandbox_policy: context.turn.sandbox_policy.get(),
                 file_system_sandbox_policy: &context.turn.file_system_sandbox_policy,
+                shell_permission_rules: &context.turn.config.permissions.shell_permission_rules,
                 sandbox_permissions: if request.additional_permissions_preapproved {
                     crate::sandboxing::SandboxPermissions::UseDefault
                 } else {
