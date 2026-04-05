@@ -5449,6 +5449,7 @@ async fn rejects_escalated_permissions_when_policy_not_on_request() {
             approval_policy: turn_context.approval_policy.value(),
             sandbox_policy: turn_context.sandbox_policy.get(),
             file_system_sandbox_policy: &turn_context.file_system_sandbox_policy,
+            shell_permission_rules: &turn_context.config.permissions.shell_permission_rules,
             sandbox_permissions: SandboxPermissions::UseDefault,
             prefix_rule: None,
         })

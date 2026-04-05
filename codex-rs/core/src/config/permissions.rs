@@ -21,6 +21,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::tool_permissions::ParsedPathPermissionRule;
+use crate::tool_permissions::ParsedPermissionBehavior;
+use crate::tool_permissions::ParsedPermissionRule;
+use crate::tool_permissions::ShellPermissionRule;
+use crate::tool_permissions::ToolPermissionRules;
+use crate::tool_permissions::parse_permission_rule;
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 pub struct PermissionsToml {
     #[serde(flatten)]
@@ -38,6 +45,19 @@ impl PermissionsToml {
 pub struct PermissionProfileToml {
     pub filesystem: Option<FilesystemPermissionsToml>,
     pub network: Option<NetworkToml>,
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+    #[serde(default)]
+    pub ask: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CompiledPermissionProfile {
+    pub(crate) file_system_sandbox_policy: FileSystemSandboxPolicy,
+    pub(crate) network_sandbox_policy: NetworkSandboxPolicy,
+    pub(crate) tool_permission_rules: ToolPermissionRules,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -276,8 +296,9 @@ pub(crate) fn resolve_permission_profile<'a>(
 pub(crate) fn compile_permission_profile(
     permissions: &PermissionsToml,
     profile_name: &str,
+    cwd: &Path,
     startup_warnings: &mut Vec<String>,
-) -> io::Result<(FileSystemSandboxPolicy, NetworkSandboxPolicy)> {
+) -> io::Result<CompiledPermissionProfile> {
     let profile = resolve_permission_profile(permissions, profile_name)?;
 
     let mut entries = Vec::new();
@@ -299,12 +320,22 @@ pub(crate) fn compile_permission_profile(
         );
     }
 
+    let mut shell_rules = Vec::new();
+    for (permissions, behavior) in [
+        (&profile.allow, ParsedPermissionBehavior::Allow),
+        (&profile.deny, ParsedPermissionBehavior::Deny),
+        (&profile.ask, ParsedPermissionBehavior::Ask),
+    ] {
+        compile_permission_rules(permissions, behavior, cwd, &mut entries, &mut shell_rules)?;
+    }
+
     let network_sandbox_policy = compile_network_sandbox_policy(profile.network.as_ref());
 
-    Ok((
-        FileSystemSandboxPolicy::restricted(entries),
+    Ok(CompiledPermissionProfile {
+        file_system_sandbox_policy: FileSystemSandboxPolicy::restricted(entries),
         network_sandbox_policy,
-    ))
+        tool_permission_rules: ToolPermissionRules::new(shell_rules),
+    })
 }
 
 /// Returns a list of paths that must be readable by shell tools in order
@@ -370,6 +401,107 @@ fn compile_filesystem_permission(
         }
     }
     Ok(())
+}
+
+fn compile_permission_rules(
+    rules: &[String],
+    behavior: ParsedPermissionBehavior,
+    cwd: &Path,
+    entries: &mut Vec<FileSystemSandboxEntry>,
+    shell_rules: &mut Vec<ShellPermissionRule>,
+) -> io::Result<()> {
+    for rule in rules {
+        match parse_permission_rule(rule, behavior).map_err(|source| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid permission rule `{rule}`: {source}"),
+            )
+        })? {
+            ParsedPermissionRule::Shell(rule) => shell_rules.push(rule),
+            ParsedPermissionRule::ReadPath(path_rule) => entries.push(FileSystemSandboxEntry {
+                path: compile_path_rule(path_rule, cwd, rule)?,
+                access: match behavior {
+                    ParsedPermissionBehavior::Allow => FileSystemAccessMode::Read,
+                    ParsedPermissionBehavior::Deny => FileSystemAccessMode::None,
+                    ParsedPermissionBehavior::Ask => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "invalid permission rule `{rule}`: filesystem `Read(...)` rules do not yet support `ask`; use path-based allow/deny rules instead"
+                            ),
+                        ));
+                    }
+                },
+            }),
+            ParsedPermissionRule::EditPath(path_rule) => entries.push(FileSystemSandboxEntry {
+                path: compile_path_rule(path_rule, cwd, rule)?,
+                access: match behavior {
+                    ParsedPermissionBehavior::Allow => FileSystemAccessMode::Write,
+                    ParsedPermissionBehavior::Deny => FileSystemAccessMode::Read,
+                    ParsedPermissionBehavior::Ask => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "invalid permission rule `{rule}`: filesystem `Edit(...)` rules do not yet support `ask`; use path-based allow/deny rules instead"
+                            ),
+                        ));
+                    }
+                },
+            }),
+        }
+    }
+
+    Ok(())
+}
+
+fn compile_path_rule(
+    rule: ParsedPathPermissionRule,
+    cwd: &Path,
+    raw_rule: &str,
+) -> io::Result<FileSystemPath> {
+    match rule {
+        ParsedPathPermissionRule::ExactOrDescendant(raw_path) => {
+            if raw_path == "*" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "invalid permission rule `{raw_rule}`: whole-tool filesystem rules are not supported; use an exact path or a descendant path ending in `/**`"
+                    ),
+                ));
+            }
+
+            let resolved_path = if raw_path.contains('*') {
+                let Some(stripped) = raw_path
+                    .strip_suffix("/**")
+                    .or_else(|| raw_path.strip_suffix("\\**"))
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "invalid permission rule `{raw_rule}`: filesystem rules only support exact paths or descendant paths ending in `/**`"
+                        ),
+                    ));
+                };
+
+                if stripped.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "invalid permission rule `{raw_rule}`: descendant filesystem rule path cannot be empty"
+                        ),
+                    ));
+                }
+
+                AbsolutePathBuf::resolve_path_against_base(stripped, cwd)?
+            } else {
+                AbsolutePathBuf::resolve_path_against_base(&raw_path, cwd)?
+            };
+
+            Ok(FileSystemPath::Path {
+                path: resolved_path,
+            })
+        }
+    }
 }
 
 fn compile_filesystem_path(

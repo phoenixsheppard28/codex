@@ -103,6 +103,7 @@ use crate::config::permissions::compile_permission_profile;
 use crate::config::permissions::get_readable_roots_required_for_codex_runtime;
 use crate::config::permissions::network_proxy_config_from_profile_network;
 use crate::config::profile::ConfigProfile;
+use crate::tool_permissions::ToolPermissionRules;
 use codex_network_proxy::NetworkProxyConfig;
 use toml::Value as TomlValue;
 use toml_edit::DocumentMut;
@@ -123,6 +124,7 @@ pub use codex_sandboxing::system_bwrap_warning;
 pub use managed_features::ManagedFeatures;
 pub use network_proxy_spec::NetworkProxySpec;
 pub use network_proxy_spec::StartedNetworkProxy;
+pub(crate) use permissions::CompiledPermissionProfile;
 pub use permissions::FilesystemPermissionToml;
 pub use permissions::FilesystemPermissionsToml;
 pub use permissions::NetworkDomainPermissionToml;
@@ -194,6 +196,8 @@ pub struct Permissions {
     pub network_sandbox_policy: NetworkSandboxPolicy,
     /// Effective network configuration applied to all spawned processes.
     pub network: Option<NetworkProxySpec>,
+    /// Parsed shell permission rules selected by the active permissions profile.
+    pub(crate) shell_permission_rules: ToolPermissionRules,
     /// Whether the model may request a login shell for shell-based tools.
     /// Default to `true`
     ///
@@ -2217,6 +2221,7 @@ impl Config {
             sandbox_policy,
             file_system_sandbox_policy,
             network_sandbox_policy,
+            shell_permission_rules,
         ) = if profiles_are_active {
             let permissions = cfg.permissions.as_ref().ok_or_else(|| {
                 std::io::Error::new(
@@ -2233,12 +2238,16 @@ impl Config {
             let profile = resolve_permission_profile(permissions, default_permissions)?;
             let configured_network_proxy_config =
                 network_proxy_config_from_profile_network(profile.network.as_ref());
-            let (mut file_system_sandbox_policy, network_sandbox_policy) =
-                compile_permission_profile(
-                    permissions,
-                    default_permissions,
-                    &mut startup_warnings,
-                )?;
+            let CompiledPermissionProfile {
+                mut file_system_sandbox_policy,
+                network_sandbox_policy,
+                tool_permission_rules: shell_permission_rules,
+            } = compile_permission_profile(
+                permissions,
+                default_permissions,
+                resolved_cwd.as_path(),
+                &mut startup_warnings,
+            )?;
             let mut sandbox_policy = file_system_sandbox_policy
                 .to_legacy_sandbox_policy(network_sandbox_policy, resolved_cwd.as_path())?;
             if matches!(sandbox_policy, SandboxPolicy::WorkspaceWrite { .. }) {
@@ -2255,6 +2264,7 @@ impl Config {
                 sandbox_policy,
                 file_system_sandbox_policy,
                 network_sandbox_policy,
+                shell_permission_rules,
             )
         } else {
             let configured_network_proxy_config = NetworkProxyConfig::default();
@@ -2282,6 +2292,7 @@ impl Config {
                 sandbox_policy,
                 file_system_sandbox_policy,
                 network_sandbox_policy,
+                ToolPermissionRules::default(),
             )
         };
         let approval_policy_was_explicit = approval_policy_override.is_some()
@@ -2634,6 +2645,7 @@ impl Config {
                 file_system_sandbox_policy: effective_file_system_sandbox_policy,
                 network_sandbox_policy: effective_network_sandbox_policy,
                 network,
+                shell_permission_rules,
                 allow_login_shell,
                 shell_environment_policy,
                 windows_sandbox_mode,

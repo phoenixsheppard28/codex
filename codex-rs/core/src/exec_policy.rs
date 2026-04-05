@@ -32,6 +32,7 @@ use tracing::instrument;
 
 use crate::config::Config;
 use crate::sandboxing::SandboxPermissions;
+use crate::tool_permissions::ToolPermissionRules;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use codex_shell_command::bash::parse_shell_lc_plain_commands;
 use codex_shell_command::bash::parse_shell_lc_single_command_prefix;
@@ -198,6 +199,7 @@ pub(crate) struct ExecApprovalRequest<'a> {
     pub(crate) approval_policy: AskForApproval,
     pub(crate) sandbox_policy: &'a SandboxPolicy,
     pub(crate) file_system_sandbox_policy: &'a FileSystemSandboxPolicy,
+    pub(crate) shell_permission_rules: &'a ToolPermissionRules,
     pub(crate) sandbox_permissions: SandboxPermissions,
     pub(crate) prefix_rule: Option<Vec<String>>,
 }
@@ -232,6 +234,7 @@ impl ExecPolicyManager {
             approval_policy,
             sandbox_policy,
             file_system_sandbox_policy,
+            shell_permission_rules,
             sandbox_permissions,
             prefix_rule,
         } = req;
@@ -254,8 +257,10 @@ impl ExecPolicyManager {
         let match_options = MatchOptions {
             resolve_host_executables: true,
         };
-        let evaluation = exec_policy.check_multiple_with_options(
-            commands.iter(),
+        let evaluation = evaluate_shell_command_permissions(
+            exec_policy.as_ref(),
+            shell_permission_rules,
+            &commands,
             &exec_policy_fallback,
             &match_options,
         );
@@ -643,6 +648,44 @@ fn commands_for_exec_policy(command: &[String]) -> (Vec<Vec<String>>, bool) {
     }
 
     (vec![command.to_vec()], false)
+}
+
+fn evaluate_shell_command_permissions(
+    exec_policy: &Policy,
+    shell_permission_rules: &ToolPermissionRules,
+    commands: &[Vec<String>],
+    exec_policy_fallback: &impl Fn(&[String]) -> Decision,
+    match_options: &MatchOptions,
+) -> Evaluation {
+    let matched_rules: Vec<RuleMatch> = commands
+        .iter()
+        .flat_map(|command| {
+            let mut matches = exec_policy.matches_for_command_with_options(
+                command,
+                /*heuristics_fallback*/ None,
+                match_options,
+            );
+            matches.extend(shell_permission_rules.shell_matches(std::slice::from_ref(command)));
+            if matches.is_empty() {
+                matches.push(RuleMatch::HeuristicsRuleMatch {
+                    command: command.clone(),
+                    decision: exec_policy_fallback(command),
+                });
+            }
+            matches
+        })
+        .collect();
+
+    let decision = matched_rules
+        .iter()
+        .map(RuleMatch::decision)
+        .max()
+        .unwrap_or(Decision::Allow);
+
+    Evaluation {
+        decision,
+        matched_rules,
+    }
 }
 
 /// Derive a proposed execpolicy amendment when a command requires user approval

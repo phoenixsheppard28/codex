@@ -4,6 +4,7 @@ use std::fs::FileType;
 use std::path::Path;
 use std::path::PathBuf;
 
+use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_utils_string::take_bytes_at_char_boundary;
 use serde::Deserialize;
 use tokio::fs;
@@ -12,6 +13,7 @@ use crate::function_tool::FunctionCallError;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
+use crate::tools::handlers::can_read_tool_path;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::registry::ToolHandler;
 use crate::tools::registry::ToolKind;
@@ -52,7 +54,7 @@ impl ToolHandler for ListDirHandler {
     }
 
     async fn handle(&self, invocation: ToolInvocation) -> Result<Self::Output, FunctionCallError> {
-        let ToolInvocation { payload, .. } = invocation;
+        let ToolInvocation { turn, payload, .. } = invocation;
 
         let arguments = match payload {
             ToolPayload::Function { arguments } => arguments,
@@ -97,7 +99,21 @@ impl ToolHandler for ListDirHandler {
             ));
         }
 
-        let entries = list_dir_slice(&path, offset, limit, depth).await?;
+        if !can_read_tool_path(&turn.file_system_sandbox_policy, turn.cwd.as_path(), &path).await {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "directory path `{}` is not readable by current filesystem policy",
+                path.display()
+            )));
+        }
+
+        let entries = list_dir_slice_with_policy(
+            &path,
+            offset,
+            limit,
+            depth,
+            Some((&turn.file_system_sandbox_policy, turn.cwd.as_path())),
+        )
+        .await?;
         let mut output = Vec::with_capacity(entries.len() + 1);
         output.push(format!("Absolute path: {}", path.display()));
         output.extend(entries);
@@ -105,14 +121,25 @@ impl ToolHandler for ListDirHandler {
     }
 }
 
+#[cfg(test)]
 async fn list_dir_slice(
     path: &Path,
     offset: usize,
     limit: usize,
     depth: usize,
 ) -> Result<Vec<String>, FunctionCallError> {
+    list_dir_slice_with_policy(path, offset, limit, depth, None).await
+}
+
+async fn list_dir_slice_with_policy(
+    path: &Path,
+    offset: usize,
+    limit: usize,
+    depth: usize,
+    file_system_policy: Option<(&FileSystemSandboxPolicy, &Path)>,
+) -> Result<Vec<String>, FunctionCallError> {
     let mut entries = Vec::new();
-    collect_entries(path, Path::new(""), depth, &mut entries).await?;
+    collect_entries(path, Path::new(""), depth, &mut entries, file_system_policy).await?;
 
     if entries.is_empty() {
         return Ok(Vec::new());
@@ -149,6 +176,7 @@ async fn collect_entries(
     relative_prefix: &Path,
     depth: usize,
     entries: &mut Vec<DirEntry>,
+    file_system_policy: Option<(&FileSystemSandboxPolicy, &Path)>,
 ) -> Result<(), FunctionCallError> {
     let mut queue = VecDeque::new();
     queue.push_back((dir_path.to_path_buf(), relative_prefix.to_path_buf(), depth));
@@ -166,6 +194,12 @@ async fn collect_entries(
             let file_type = entry.file_type().await.map_err(|err| {
                 FunctionCallError::RespondToModel(format!("failed to inspect entry: {err}"))
             })?;
+            let entry_path = entry.path();
+            if let Some((policy, cwd)) = file_system_policy
+                && !can_read_tool_path(policy, cwd, &entry_path).await
+            {
+                continue;
+            }
 
             let file_name = entry.file_name();
             let relative_path = if prefix.as_os_str().is_empty() {
@@ -179,7 +213,7 @@ async fn collect_entries(
             let sort_key = format_entry_name(&relative_path);
             let kind = DirEntryKind::from(&file_type);
             dir_entries.push((
-                entry.path(),
+                entry_path,
                 relative_path,
                 kind,
                 DirEntry {

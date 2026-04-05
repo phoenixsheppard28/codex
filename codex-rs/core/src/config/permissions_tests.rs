@@ -2,6 +2,8 @@ use super::*;
 use crate::config::Config;
 use crate::config::ConfigOverrides;
 use crate::config::ConfigToml;
+use codex_execpolicy::Decision;
+use codex_execpolicy::RuleMatch;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
@@ -44,6 +46,7 @@ fn restricted_read_implicitly_allows_helper_executables() -> std::io::Result<()>
                             entries: BTreeMap::new(),
                         }),
                         network: None,
+                        ..Default::default()
                     },
                 )]),
             }),
@@ -205,5 +208,132 @@ fn network_toml_overlays_unix_socket_permissions_by_path() {
                 ),
             ]),
         })
+    );
+}
+
+#[test]
+fn permission_rules_compile_shell_and_filesystem_entries() -> std::io::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let cwd = temp_dir.path().join("workspace");
+    let codex_home = temp_dir.path().join(".codex");
+    std::fs::create_dir_all(&cwd)?;
+    std::fs::write(cwd.join(".git"), "gitdir: nowhere")?;
+
+    let config = Config::load_from_base_config_with_overrides(
+        ConfigToml {
+            default_permissions: Some("workspace".to_string()),
+            permissions: Some(PermissionsToml {
+                entries: BTreeMap::from([(
+                    "workspace".to_string(),
+                    PermissionProfileToml {
+                        filesystem: None,
+                        network: None,
+                        allow: vec![
+                            "Read(./visible)".to_string(),
+                            "Edit(.)".to_string(),
+                            "Bash(git status)".to_string(),
+                        ],
+                        deny: vec![
+                            "Read(./secret/**)".to_string(),
+                            "Edit(./readonly.txt)".to_string(),
+                            "Bash(curl:*)".to_string(),
+                        ],
+                        ask: vec!["Bash(git push)".to_string()],
+                    },
+                )]),
+            }),
+            ..Default::default()
+        },
+        ConfigOverrides {
+            cwd: Some(cwd.clone()),
+            ..Default::default()
+        },
+        codex_home,
+    )?;
+
+    let policy = &config.permissions.file_system_sandbox_policy;
+    assert!(policy.can_read_path_with_cwd(&cwd.join("visible"), &cwd));
+    assert!(policy.can_write_path_with_cwd(&cwd.join("editable"), &cwd));
+    assert_eq!(
+        policy.resolve_access_with_cwd(&cwd.join("readonly.txt"), &cwd),
+        FileSystemAccessMode::Read
+    );
+    assert!(!policy.can_read_path_with_cwd(&cwd.join("secret").join("token.txt"), &cwd));
+
+    let matches = config.permissions.shell_permission_rules.shell_matches(&[
+        vec!["git".to_string(), "status".to_string()],
+        vec![
+            "git".to_string(),
+            "status".to_string(),
+            "--short".to_string(),
+        ],
+        vec!["curl".to_string(), "https://example.com".to_string()],
+        vec!["git".to_string(), "push".to_string()],
+    ]);
+
+    assert_eq!(
+        matches,
+        vec![
+            RuleMatch::PrefixRuleMatch {
+                matched_prefix: vec!["git".to_string(), "status".to_string()],
+                decision: Decision::Allow,
+                resolved_program: None,
+                justification: None,
+            },
+            RuleMatch::PrefixRuleMatch {
+                matched_prefix: vec!["curl".to_string()],
+                decision: Decision::Forbidden,
+                resolved_program: None,
+                justification: None,
+            },
+            RuleMatch::PrefixRuleMatch {
+                matched_prefix: vec!["git".to_string(), "push".to_string()],
+                decision: Decision::Prompt,
+                resolved_program: None,
+                justification: None,
+            },
+        ]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn permission_rules_reject_unsupported_filesystem_wildcards() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let cwd = temp_dir.path().join("workspace");
+    let codex_home = temp_dir.path().join(".codex");
+    std::fs::create_dir_all(&cwd).expect("create cwd");
+
+    let err = Config::load_from_base_config_with_overrides(
+        ConfigToml {
+            default_permissions: Some("workspace".to_string()),
+            permissions: Some(PermissionsToml {
+                entries: BTreeMap::from([(
+                    "workspace".to_string(),
+                    PermissionProfileToml {
+                        filesystem: None,
+                        network: None,
+                        allow: Vec::new(),
+                        deny: vec!["Read(./.env.*)".to_string()],
+                        ask: Vec::new(),
+                    },
+                )]),
+            }),
+            ..Default::default()
+        },
+        ConfigOverrides {
+            cwd: Some(cwd),
+            ..Default::default()
+        },
+        codex_home,
+    )
+    .expect_err("unsupported wildcard should fail");
+
+    assert!(
+        err.to_string().contains(
+            "filesystem rules only support exact paths or descendant paths ending in `/**`"
+        ),
+        "unexpected error: {err}"
     );
 }

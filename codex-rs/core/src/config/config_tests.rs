@@ -3,6 +3,7 @@ use crate::config::edit::ConfigEditsBuilder;
 use crate::config::edit::apply_blocking;
 use crate::config_loader::RequirementSource;
 use crate::plugins::PluginsManager;
+use crate::tool_permissions::ToolPermissionRules;
 use assert_matches::assert_matches;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::types::AppToolApproval;
@@ -377,6 +378,7 @@ allow_upstream_proxy = false
                         unix_sockets: None,
                         allow_local_binding: None,
                     }),
+                    ..Default::default()
                 },
             )]),
         }
@@ -408,6 +410,7 @@ fn permissions_profiles_network_populates_runtime_network_proxy_spec() -> std::i
                             enable_socks5: Some(false),
                             ..Default::default()
                         }),
+                        ..Default::default()
                     },
                 )]),
             }),
@@ -458,6 +461,7 @@ fn permissions_profiles_network_disabled_by_default_does_not_start_proxy() -> st
                             }),
                             ..Default::default()
                         }),
+                        ..Default::default()
                     },
                 )]),
             }),
@@ -503,6 +507,7 @@ fn default_permissions_profile_populates_runtime_sandbox_policy() -> std::io::Re
                         ]),
                     }),
                     network: None,
+                    ..Default::default()
                 },
             )]),
         }),
@@ -587,6 +592,7 @@ fn permissions_profiles_require_default_permissions() -> std::io::Result<()> {
                             )]),
                         }),
                         network: None,
+                        ..Default::default()
                     },
                 )]),
             }),
@@ -629,6 +635,7 @@ fn permissions_profiles_reject_writes_outside_workspace_root() -> std::io::Resul
                             )]),
                         }),
                         network: None,
+                        ..Default::default()
                     },
                 )]),
             }),
@@ -674,6 +681,7 @@ fn permissions_profiles_reject_nested_entries_for_non_project_roots() -> std::io
                             )]),
                         }),
                         network: None,
+                        ..Default::default()
                     },
                 )]),
             }),
@@ -726,6 +734,7 @@ fn permissions_profiles_allow_unknown_special_paths() -> std::io::Result<()> {
             )]),
         }),
         network: None,
+        ..Default::default()
     })?;
 
     assert_eq!(
@@ -773,6 +782,7 @@ fn permissions_profiles_allow_unknown_special_paths_with_nested_entries() -> std
             )]),
         }),
         network: None,
+        ..Default::default()
     })?;
 
     assert_eq!(
@@ -799,6 +809,7 @@ fn permissions_profiles_allow_missing_filesystem_with_warning() -> std::io::Resu
     let config = load_workspace_permission_profile(PermissionProfileToml {
         filesystem: None,
         network: None,
+        ..Default::default()
     })?;
 
     assert_eq!(
@@ -832,6 +843,7 @@ fn permissions_profiles_allow_empty_filesystem_with_warning() -> std::io::Result
             entries: BTreeMap::new(),
         }),
         network: None,
+        ..Default::default()
     })?;
 
     assert_eq!(
@@ -871,6 +883,7 @@ fn permissions_profiles_reject_project_root_parent_traversal() -> std::io::Resul
                             )]),
                         }),
                         network: None,
+                        ..Default::default()
                     },
                 )]),
             }),
@@ -915,6 +928,7 @@ fn permissions_profiles_allow_network_enablement() -> std::io::Result<()> {
                             enabled: Some(true),
                             ..Default::default()
                         }),
+                        ..Default::default()
                     },
                 )]),
             }),
@@ -4435,6 +4449,7 @@ fn test_precedence_fixture_with_o3_profile() -> std::io::Result<()> {
                 ),
                 network_sandbox_policy: NetworkSandboxPolicy::Restricted,
                 network: None,
+                shell_permission_rules: ToolPermissionRules::default(),
                 allow_login_shell: true,
                 shell_environment_policy: ShellEnvironmentPolicy::default(),
                 windows_sandbox_mode: None,
@@ -4580,6 +4595,7 @@ fn test_precedence_fixture_with_gpt3_profile() -> std::io::Result<()> {
             ),
             network_sandbox_policy: NetworkSandboxPolicy::Restricted,
             network: None,
+            shell_permission_rules: ToolPermissionRules::default(),
             allow_login_shell: true,
             shell_environment_policy: ShellEnvironmentPolicy::default(),
             windows_sandbox_mode: None,
@@ -4723,6 +4739,7 @@ fn test_precedence_fixture_with_zdr_profile() -> std::io::Result<()> {
             ),
             network_sandbox_policy: NetworkSandboxPolicy::Restricted,
             network: None,
+            shell_permission_rules: ToolPermissionRules::default(),
             allow_login_shell: true,
             shell_environment_policy: ShellEnvironmentPolicy::default(),
             windows_sandbox_mode: None,
@@ -4852,6 +4869,7 @@ fn test_precedence_fixture_with_gpt5_profile() -> std::io::Result<()> {
             ),
             network_sandbox_policy: NetworkSandboxPolicy::Restricted,
             network: None,
+            shell_permission_rules: ToolPermissionRules::default(),
             allow_login_shell: true,
             shell_environment_policy: ShellEnvironmentPolicy::default(),
             windows_sandbox_mode: None,

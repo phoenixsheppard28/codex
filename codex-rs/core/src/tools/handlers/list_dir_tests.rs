@@ -1,4 +1,9 @@
 use super::*;
+use codex_protocol::permissions::FileSystemAccessMode;
+use codex_protocol::permissions::FileSystemPath;
+use codex_protocol::permissions::FileSystemSandboxEntry;
+use codex_protocol::permissions::FileSystemSandboxPolicy;
+use codex_protocol::permissions::FileSystemSpecialPath;
 use pretty_assertions::assert_eq;
 use tempfile::tempdir;
 
@@ -257,4 +262,57 @@ async fn truncation_respects_sorted_order() -> anyhow::Result<()> {
     );
 
     Ok(())
+}
+
+#[tokio::test]
+async fn excludes_entries_denied_by_filesystem_policy() {
+    let temp = tempdir().expect("create tempdir");
+    let dir_path = temp.path();
+    let visible_dir = dir_path.join("visible");
+    let secret_dir = dir_path.join("secret");
+    tokio::fs::create_dir(&visible_dir)
+        .await
+        .expect("create visible dir");
+    tokio::fs::create_dir(&secret_dir)
+        .await
+        .expect("create secret dir");
+    tokio::fs::write(visible_dir.join("allowed.txt"), b"visible")
+        .await
+        .expect("write visible file");
+    tokio::fs::write(secret_dir.join("hidden.txt"), b"secret")
+        .await
+        .expect("write secret file");
+
+    let file_system_policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry {
+            path: FileSystemPath::Special {
+                value: FileSystemSpecialPath::Root,
+            },
+            access: FileSystemAccessMode::Read,
+        },
+        FileSystemSandboxEntry {
+            path: FileSystemPath::Path {
+                path: dir_path
+                    .join("secret")
+                    .try_into()
+                    .expect("absolute secret dir path"),
+            },
+            access: FileSystemAccessMode::None,
+        },
+    ]);
+
+    let entries = list_dir_slice_with_policy(
+        dir_path,
+        /*offset*/ 1,
+        /*limit*/ 20,
+        /*depth*/ 2,
+        Some((&file_system_policy, dir_path)),
+    )
+    .await
+    .expect("list directory with policy");
+
+    assert_eq!(
+        entries,
+        vec!["visible/".to_string(), "  allowed.txt".to_string(),]
+    );
 }
